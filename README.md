@@ -1,82 +1,102 @@
 # CampusGuard Vision
 
-Privacy-preserving anomaly detection for campus safety.
-Smart India Hackathon 2026 | Problem Statement SW-63 | Theme: Smart Automation
+Privacy-preserving AI safety monitoring for campus CCTV.
+Team **Cypher** | Smart India Hackathon 2026 | Problem Statement SW-63
 
-## Overview
+CampusGuard Vision watches ordinary CCTV footage and raises real-time alerts for
+**falls**, **fights** and **unattended bags** — with **no face recognition and
+no identity tracking**. It only looks at body boxes, pose keypoints and scene
+motion; tracking IDs are short-lived and never linked to a person.
 
-CampusGuard Vision detects fights, falls, and unattended bags from video
-without facial recognition or identity tracking. It tracks people using
-short-lived tracking IDs only (never linked to identity) and analyzes body
-pose keypoints and scene-level motion instead.
+## What's new in v3
 
-This is a full rebuild (v2) of the original SIH submission. v1's heuristic-
-based fall/fight detection did not work reliably even on clean test footage,
-so v2 was built from scratch using trained models instead of hand-tuned 
-thresholds.
+v3 focuses on making detection hold up on real CCTV footage, and replaces the
+dashboard with a live monitoring UI.
 
-## Features
+| | v2 | **v3** |
+|---|---|---|
+| Falls — CAUCAFall held-out subjects | 18 / 25 found, 28 false alarms | **21 / 25 found, 4 false alarms** |
+| Falls — UR Fall Dataset | 17 / 30 found, 11 false alarms | **23 / 30 found, 6 false alarms** |
+| Fights — RWF-2000 validation clips | 21 / 29 found | **25 / 29 found** |
+| False fight alarms on 200 normal clips | ~80 | **4** |
+| Speed (RTX 5060 Laptop) | — | ~25 FPS |
 
-- **Person tracking**: BoT-SORT with appearance re-identification, keeping
-  stable short-term IDs across occlusion and crowding — no identity storage.
-- **Fall detection**: per-person pose-keypoint sequences fed through an LSTM,
-  trained on the UR Fall Detection Dataset. Keypoints are normalized
-  (position/scale-invariant) so it generalizes across different camera
-  distances and angles rather than overfitting to one dataset's setup.
-- **Fight detection**: scene-level clip classification using a
-  Kinetics-pretrained R(2+1)D-18 video model, fine-tuned on RWF-2000.
-- **Unattended bag detection**: rule-based — an object (backpack/handbag/
-  suitcase) that stays in roughly the same spot with no person nearby for a
-  set duration is flagged.
+Scoring is event-level: an alert counts as correct if it fires within the
+labelled incident (1 s before to 3 s after); anything else is a false alarm.
 
-## Tech Stack
+Key changes:
 
-- Python, PyTorch, torchvision
-- Ultralytics YOLOv8 (person detection, pose estimation, tracking)
-- OpenCV
+- **Stronger pose + tracking** — YOLO11m-pose at 960 px with a BoT-SORT config
+  tuned for CCTV (longer track memory, lower confidence threshold), so small and
+  distant people are still tracked.
+- **Event-based fall logic** — instead of a classifier on short pose windows, a
+  fall is a *sudden drop* in a person's height relative to their own standing
+  height, followed by *staying down*. A second path catches falls towards the
+  camera (large drop / head going down). Handles tracker ID switches mid-fall.
+- **Retrained fight model** — R(2+1)D-18 retrained on densely sampled RWF-2000
+  frames with CCTV-style augmentation (zoom, grayscale, blur, noise). At
+  inference it looks at a crop around people who are close together, and is
+  gated so it only fires when people are actually near each other.
+- **Bug fix** — the fight and bag models now read the clean camera frame, not the
+  frame with boxes and labels drawn on it.
+- **One shared engine** (`campusguard_core.py`) used by the CLI, the batch runner
+  and the dashboard, so they always behave identically.
+- **Evaluation tooling** — event-level scorer, label builders and offline tuners,
+  so every threshold change is measured instead of guessed.
+- **New dashboard** — live annotated stream, incident feed with video timestamps
+  and confidence, per-type counters, progress, processing FPS, drag-and-drop upload.
 
-## Project Structure
+Known gap: falls that start from a seated position (there is no standing height
+to compare against).
+
+## How it works
+
+```
+video frame ──► YOLO11m-pose + BoT-SORT ──► per-person boxes + keypoints
+                     │
+                     ├──► Fall: standing height → sudden drop → stays down  ──► FALL
+                     │
+                     ├──► Fight: crop around close-together people, 16-frame
+                     │      clip (~4 s) → R(2+1)D-18 → 2 consecutive hits   ──► FIGHT
+                     │
+                     └──► Bags: YOLOv8 bag detector → bag still, no person
+                            within reach for 8 s                            ──► BAG
+```
+
+Alerts are drawn on the frame and pushed to the dashboard over a WebSocket.
+
+## Privacy by design
+
+- No facial recognition, no face crops stored or analysed
+- No persistent identity — tracking IDs are short-lived and reset
+- Only bounding boxes, pose keypoints and scene-level motion are used
+- Video is processed locally on the machine running CampusGuard; footage is never uploaded anywhere
+
+## Project structure
 
 ```
 campusguard/
-├── main.py                          # Combined end-to-end pipeline (all 4 modules)
+├── campusguard_core.py        # Shared detection engine (settings presets "v3" / "base")
+├── main.py                    # CLI: process one video, save annotated output
+├── run_video.py               # Batch runner: videos/folders → annotated video + alert CSV
+├── evaluate_events.py         # Event-level scoring against a labels CSV
+├── make_labels_ur.py          # Build labels CSV for UR Fall clips
+├── make_labels_cauca.py       # Build labels CSV for CAUCAFall clips
+├── backend/
+│   ├── app.py                 # FastAPI: upload, start/stop, MJPEG stream, WebSocket alerts
+│   └── pipeline.py            # Runs the engine in a background thread for the dashboard
+├── frontend/                  # Dashboard (plain HTML / CSS / JS)
+├── configs/
+│   ├── botsort_cctv.yaml      # Tracker settings tuned for CCTV
+│   └── labels_*.csv           # Evaluation labels (UR, CAUCAFall tune/test, RWF)
 ├── modules/
-│   ├── tracker/
-│   │   └── track_test.py            # Standalone BoT-SORT tracking test
-│   ├── fall/
-│   │   ├── extract_keypoints.py     # Pose keypoint extraction from UR Fall dataset
-│   │   ├── build_windows.py         # Builds normalized, labeled training windows
-│   │   ├── train_model.py           # Trains the fall LSTM
-│   │   ├── pose_utils.py            # Shared keypoint normalization
-│   │   └── visualize_fall_detection.py  # Real-footage test/visualization
-│   ├── fight/
-│   │   ├── preprocess_rwf.py        # Caches RWF-2000 clips as frame arrays
-│   │   ├── train_fight.py           # Fine-tunes R(2+1)D-18 on RWF-2000
-│   │   └── visualize_fight_detection.py  # Real-footage test/visualization
-│   └── bags/
-│       └── detect_bags.py           # Rule-based unattended bag detection
-├── models/                          # Trained model weights (not tracked in git)
-└── data/                            # Datasets, cached features (not tracked in git)
+│   ├── fall/fall_event.py     # v3 event-based fall logic
+│   ├── fight/                 # Fight preprocessing + training (v2 and v3)
+│   ├── bags/                  # Standalone bag-detection test
+│   └── tracker/               # Standalone tracking test
+├── tools/                     # Signal tracing and offline tuners for fall / fight
+└── models/                    # Weights (not in git — see below)
 ```
-
-## How It Works
-
-1. Read video frames with OpenCV.
-2. Track people with YOLOv8 + BoT-SORT (short-lived IDs, no identity storage).
-3. For each tracked person, extract pose keypoints, normalize them, and run
-   a sliding-window LSTM to flag falls.
-4. In parallel, run a scene-level sliding window through the fight model to
-   flag fights.
-5. Detect bag-class objects with YOLOv8 and track whether each one has a
-   person nearby; flag as unattended past a time threshold.
-6. Draw all alerts on the video (bounding boxes, labels, banners).
-
-## Privacy by Design
-
-- No facial recognition
-- No persistent identity tracking or storage — tracking IDs are short-lived
-  and reset, never linked to a real identity
-- Only pose keypoints and bounding boxes are analyzed
 
 ## Installation
 
@@ -84,41 +104,76 @@ campusguard/
 git clone https://github.com/sohandev9/campusguard.git
 cd campusguard
 pip install -r requirements.txt
+pip install fastapi "uvicorn[standard]" python-multipart   # dashboard
 ```
 
-**GPU note:** if you're on an RTX 50-series (Blackwell) GPU, you need
-PyTorch 2.7.1+ with CUDA 12.8 wheels specifically — install with:
+**GPU note:** RTX 50-series (Blackwell, sm_120) needs PyTorch built for CUDA 12.8:
+
 ```bash
 pip install torch==2.7.1 torchvision==0.22.1 --index-url https://download.pytorch.org/whl/cu128
 ```
 
-## Usage
+Do not use a CPU-only torch build — the pipeline will run but far too slowly
+for real-time use.
+
+### Model weights
+
+Weights are not stored in git. The engine looks in `models/` first; the two
+Ultralytics models are downloaded automatically if missing.
+
+| File | Used for | Where it comes from |
+|---|---|---|
+| `yolo11m-pose.pt` | pose + tracking | Ultralytics release (downloaded automatically on first use) |
+| `yolov8n.pt` | bag detection | Ultralytics release (downloaded automatically on first use) |
+| `fight_r2plus1d_v3_s2.pt` | fight detection | train it (below) or get it from the team |
+
+To train the fight model, download RWF-2000, set `RWF_DIR` in
+`modules/fight/preprocess_rwf_v3.py`, then:
 
 ```bash
-python main.py
+python modules/fight/preprocess_rwf_v3.py      # caches 40 frames per clip
+python modules/fight/train_fight_v3.py --stride 2
 ```
-Update the video path at the top of `main.py` to point to your input clip.
-Individual modules can also be run/tested standalone from their respective
-folders under `modules/`.
 
-## Status
+## Usage
 
-Core pipeline (tracker + fall + fight + bags) is built and validated on real
-recorded footage. Currently building a web dashboard front-end
-(specification and phased build plan drafted, implementation in progress).
+### Dashboard
 
-## Roadmap
+```bash
+python -m uvicorn backend.app:app --host 127.0.0.1 --port 8800
+```
 
-- Web dashboard for live viewing and alerts
-- Real-time performance optimization (currently runs two separate YOLO
-  passes per frame — tracker/pose and object detection — which could be
-  combined)
-- Broader real-world testing, especially for fight detection edge cases
+Open <http://localhost:8800>, drop a video onto the camera panel (or use
+**Choose Video**) and press **Start Monitoring**.
 
-## Datasets and References
+### Command line
 
-- **UR Fall Detection Dataset** — fall detection training data
-- **RWF-2000** — fight/violence detection training data
-- **YOLOv8 / YOLOv8-pose** (Ultralytics) — person detection, pose estimation
-- **BoT-SORT** — multi-object tracking with appearance re-identification
-- **R(2+1)D-18** (Kinetics-400 pretrained, torchvision) — fight action recognition backbone
+```bash
+# one video → annotated output
+python main.py --video path/to/clip.mp4 --out data/output.mp4
+
+# a whole folder → annotated videos + <clip>_alerts.csv
+python run_video.py --video path/to/folder --out data/out
+
+# compare against the original v2 behaviour
+python run_video.py --video path/to/folder --preset base --tag base --no-video
+```
+
+### Evaluation
+
+```bash
+python run_video.py --video D:/clips/cauca --tag v3 --no-video
+python evaluate_events.py --labels configs/labels_cauca_test.csv --tag base,v3
+```
+
+Reports recall, detection delay, false alarms and false alarms per hour for
+each tag side by side.
+
+## Datasets and references
+
+- **UR Fall Detection Dataset** — fall evaluation
+- **CAUCAFall** — fall tuning (subjects 1–5) and held-out testing (subjects 6–10)
+- **RWF-2000** — fight training and evaluation
+- **YOLO11-pose / YOLOv8** (Ultralytics) — pose estimation, person and bag detection
+- **BoT-SORT** — multi-object tracking
+- **R(2+1)D-18** (Kinetics-400 pretrained, torchvision) — fight action recognition
