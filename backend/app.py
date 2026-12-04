@@ -145,10 +145,18 @@ async def upload_video(file: UploadFile = File(...)):
                 raise HTTPException(status_code=413, detail="Uploaded file too large")
             out.write(chunk)
 
-    _uploads[video_id] = {"filename": file.filename, "path": saved_path}
+    cap = cv2.VideoCapture(str(saved_path))
+    fps = cap.get(cv2.CAP_PROP_FPS) or 0.0
+    frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
+    width, height = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH) or 0), int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT) or 0)
+    cap.release()
+    _uploads[video_id] = {"filename": file.filename, "path": saved_path, "frames": frames}
     size_mb = round(os.path.getsize(saved_path) / (1024 * 1024), 2)
     print(f"[Server] Uploaded {file.filename} -> id={video_id} ({size_mb} MB)", flush=True)
-    return JSONResponse({"video_id": video_id, "filename": file.filename, "size_mb": size_mb})
+    return JSONResponse({"video_id": video_id, "filename": file.filename, "size_mb": size_mb,
+                         "frames": frames, "fps": round(fps, 2),
+                         "duration_s": round(frames / fps, 2) if fps else None,
+                         "resolution": f"{width}x{height}"})
 
 
 @app.post("/start/{video_id}")
@@ -208,12 +216,35 @@ def debug_status():
     if s is None:
         return JSONResponse({"active": False})
     p = s["pipeline"]
+    upload = _uploads.get(s["video_id"], {})
     return JSONResponse({
         "active": True,
         "video_id": s["video_id"],
         "running": p.is_running(),
         "processed_frames": p.processed_frames,
+        "total_frames": upload.get("frames", 0),
         "queued_alerts": list(p.alerts),
+    })
+
+
+@app.get("/info")
+def info():
+    """Static facts for the dashboard header: hardware + the detection stack in use."""
+    from backend.pipeline import SETTINGS
+    try:
+        import torch
+        gpu = torch.cuda.get_device_name(0) if torch.cuda.is_available() else "CPU"
+    except Exception:
+        gpu = "CPU"
+    return JSONResponse({
+        "gpu": gpu.replace("NVIDIA GeForce ", "").replace(" Laptop GPU", ""),
+        "pose_model": SETTINGS.pose_model,
+        "imgsz": SETTINGS.imgsz,
+        "fall_logic": SETTINGS.fall_logic,
+        "fight_model": SETTINGS.fight_model,
+        "fight_input": SETTINGS.fight_input,
+        "fight_gate": SETTINGS.fight_gate,
+        "bags": SETTINGS.use_bags,
     })
 
 

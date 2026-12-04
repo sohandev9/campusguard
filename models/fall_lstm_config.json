@@ -1,0 +1,8 @@
+{
+  "threshold": 0.7,
+  "window": 30,
+  "feature_dim": 37,
+  "val_precision": 0.917,
+  "val_recall": 0.943,
+  "val_fall_clips": 6
+}

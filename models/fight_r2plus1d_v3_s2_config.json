@@ -1,0 +1,13 @@
+{
+  "num_frames": 16,
+  "stride": 2,
+  "cache_fps": 8.0,
+  "window_s": 3.875,
+  "select_f1": 0.9178,
+  "test_rwf_val": {
+    "acc": 0.9025,
+    "precision": 0.9128205128205128,
+    "recall": 0.89,
+    "f1": 0.9012658227848102
+  }
+}

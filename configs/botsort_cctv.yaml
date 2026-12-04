@@ -1,0 +1,14 @@
+# BoT-SORT tuned for fixed CCTV cameras (CampusGuard v3).
+# Differences from the ultralytics default are marked  <-- .
+tracker_type: botsort
+track_high_thresh: 0.25
+track_low_thresh: 0.1
+new_track_thresh: 0.3        # <-- 0.25: slightly fewer spurious new IDs
+track_buffer: 60             # <-- 30: keep a lost person ~2 s (e.g. pose drops right after a fall)
+match_thresh: 0.8
+fuse_score: True
+gmc_method: none             # <-- sparseOptFlow: camera is fixed, no motion compensation needed
+proximity_thresh: 0.5
+appearance_thresh: 0.8
+with_reid: False             # appearance ReID stays off (privacy: no identity features)
+model: auto
